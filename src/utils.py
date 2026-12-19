@@ -82,11 +82,16 @@ def generate_metadata(
 
         Category 0  →  0.1%  (1,000 vectors for n=1M)
         Category 1  →  1.0%  (10,000 vectors)
-        Category 2  →  5.0%  (50,000 vectors)
-        Category 3  →  10.0% (100,000 vectors)
-        Category 4  →  25.0% (250,000 vectors)
-        Category 5  →  50.0% (500,000 vectors)
-        Categories 6-19 → remaining vectors split equally
+        Category 2  →  2.0%  (20,000 vectors)
+        Category 3  →  3.0%  (30,000 vectors)
+        Category 4  →  5.0%  (50,000 vectors)
+        Category 5  →  10.0% (100,000 vectors)
+        Category 6  →  20.0% (200,000 vectors)
+        Category 7  →  25.0% (250,000 vectors)
+        Categories 8-19 → remaining ~33.9% split equally
+
+    For 50% selectivity, see get_selectivity_map(): it uses a multi-
+    category predicate (categories 7 + 8 + ... until ~50% is reached).
 
     This design lets us sweep selectivity by simply changing which
     category we query, without regenerating metadata.
@@ -101,8 +106,8 @@ def generate_metadata(
     """
     rng = np.random.RandomState(seed)
 
-    # Target selectivities for the first 6 categories
-    target_fractions = [0.001, 0.01, 0.05, 0.10, 0.25, 0.50]
+    # Target selectivities for the first 8 categories
+    target_fractions = [0.001, 0.01, 0.02, 0.03, 0.05, 0.10, 0.20, 0.25]
     target_counts = [int(f * n_vectors) for f in target_fractions]
 
     # Remaining vectors split equally among categories 6..n_categories-1
@@ -148,29 +153,34 @@ def generate_metadata(
 
 
 def get_selectivity_map(metadata: np.ndarray, n_vectors: int) -> dict:
-    """Return a mapping from approximate selectivity % to category ID.
+    """Return a mapping from approximate selectivity % to category info.
 
-    Useful for benchmark scripts to quickly look up which category
-    to query for a given target selectivity.
+    For single-category selectivities, the returned dict has a
+    'category_id' key (int). For multi-category selectivities (e.g. 50%),
+    it has 'category_ids' (list of ints) instead — the benchmark code
+    should use `np.isin(metadata, category_ids)` as the predicate.
 
     Args:
         metadata: Category labels array from generate_metadata().
         n_vectors: Total number of vectors.
 
     Returns:
-        Dict mapping selectivity string (e.g. '0.1%') to
-        (category_id, actual_count, actual_selectivity).
+        Dict mapping selectivity string (e.g. '0.1%') to dict with
+        category_id (or category_ids), count, and actual_selectivity.
     """
-    targets = {
+    # Single-category targets
+    single_targets = {
         "0.1%": 0,
         "1%": 1,
-        "5%": 2,
-        "10%": 3,
-        "25%": 4,
-        "50%": 5,
+        "2%": 2,
+        "3%": 3,
+        "5%": 4,
+        "10%": 5,
+        "20%": 6,
+        "25%": 7,
     }
     result = {}
-    for label, cat_id in targets.items():
+    for label, cat_id in single_targets.items():
         count = int(np.sum(metadata == cat_id))
         selectivity = count / n_vectors
         result[label] = {
@@ -178,6 +188,23 @@ def get_selectivity_map(metadata: np.ndarray, n_vectors: int) -> dict:
             "count": count,
             "actual_selectivity": selectivity,
         }
+
+    # 50% selectivity: combine categories until we reach ~50%
+    cumulative = 0
+    cat_ids_for_50 = []
+    # Start from the largest single-target category (25%) and add more
+    for cat_id in range(7, 20):
+        cat_count = int(np.sum(metadata == cat_id))
+        cumulative += cat_count
+        cat_ids_for_50.append(cat_id)
+        if cumulative / n_vectors >= 0.49:
+            break
+    result["50%"] = {
+        "category_ids": cat_ids_for_50,
+        "count": cumulative,
+        "actual_selectivity": cumulative / n_vectors,
+    }
+
     return result
 
 
@@ -238,10 +265,14 @@ def compute_ground_truth(
         dots = batch_queries @ matching_vectors.T  # (batch, n_match)
         dists = q_norms + v_norms - 2 * dots  # (batch, n_match)
 
+        # For each query, find indices of k smallest distances
+        # argpartition is O(n) vs O(n log n) for full sort
         if n_match == k:
+            # Edge case: exactly k matches — all are top-k, just sort them
             top_k_local = np.argsort(dists, axis=1)[:, :k]
         else:
             top_k_local = np.argpartition(dists, k, axis=1)[:, :k]
+            # Sort the top-k by actual distance for consistent ordering
             for i in range(end - start):
                 local_ids = top_k_local[i]
                 sorted_order = np.argsort(dists[i, local_ids])

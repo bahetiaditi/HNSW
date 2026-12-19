@@ -4,7 +4,7 @@ Compute brute-force exact filtered KNN ground truth for all selectivity levels.
 This is a one-time expensive operation. Results are cached as .npy files in
 results/ so benchmark scripts can load them instantly.
 
-For each selectivity in {0.1%, 1%, 5%, 10%, 25%, 50%}, we:
+For each selectivity in {0.1%, 1%, 2%, 3%, 5%, 10%, 20%, 25%, 50%}, we:
   1. Find all vector IDs matching the target category
   2. For each of the 10,000 queries, compute exact KNN over the matching subset
   3. Save the ground truth array to results/gt_selectivity_{label}.npy
@@ -80,9 +80,22 @@ def main():
     total_time = 0.0
 
     for label, info in sel_map.items():
-        cat_id = info["category_id"]
         count = info["count"]
         selectivity = info["actual_selectivity"]
+
+        # Handle single-category vs multi-category selectivities
+        if "category_id" in info:
+            cat_id = info["category_id"]
+            bench_metadata = metadata
+            cat_label = f"category={cat_id}"
+        else:
+            cat_ids = info["category_ids"]
+            bench_metadata = np.where(
+                np.isin(metadata, cat_ids),
+                np.int32(0), np.int32(1)
+            )
+            cat_id = 0
+            cat_label = f"categories={cat_ids}"
 
         gt_filename = f"gt_selectivity_{label.replace('%', 'pct').replace('.', 'p')}.npy"
         gt_path = os.path.join(args.results_dir, gt_filename)
@@ -91,14 +104,14 @@ def main():
             # Verify cached file
             cached = np.load(gt_path)
             if cached.shape == (queries.shape[0], args.k):
-                print(f"  {label:>5s}  category={cat_id}  "
+                print(f"  {label:>5s}  {cat_label}  "
                       f"count={count:>7d}  [CACHED] {gt_filename}")
                 continue
             else:
                 print(f"  {label:>5s}  cached file has wrong shape "
                       f"{cached.shape}, recomputing...")
 
-        print(f"  {label:>5s}  category={cat_id}  "
+        print(f"  {label:>5s}  {cat_label}  "
               f"count={count:>7d} ({selectivity*100:.1f}%)  computing...",
               end="", flush=True)
 
@@ -106,7 +119,7 @@ def main():
         gt = compute_ground_truth(
             base_vectors=base,
             query_vectors=queries,
-            metadata=metadata,
+            metadata=bench_metadata,
             category_id=cat_id,
             k=args.k,
             batch_size=100,

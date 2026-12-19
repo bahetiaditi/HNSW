@@ -218,3 +218,4 @@ __marimo__/
 .streamlit/secrets.toml
 data/*.fvecs
 data/*.ivecs
+bench_log.txt

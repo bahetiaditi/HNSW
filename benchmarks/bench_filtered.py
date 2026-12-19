@@ -1,10 +1,10 @@
 """
 Main benchmark: three filtering strategies across six selectivity levels.
 
-For each selectivity in {0.1%, 1%, 5%, 10%, 25%, 50%}:
+For each selectivity in {0.1%, 1%, 2%, 3%, 5%, 10%, 20%, 25%, 50%}:
   - Pre-filter: measure latency (recall is always 1.0)
   - Post-filter: sweep oversample_factor in {5, 10, 20, 50}
-  - Predicate-aware: sweep ef in {16, 32, 64, 128, 256}
+  - In-search filter: sweep ef in {16, 32, 64, 128, 256}
   - FAISS post-filter baseline (if faiss-cpu installed)
 
 Requires:
@@ -50,13 +50,14 @@ from src.filtering import pre_filter_search, post_filter_search, predicate_aware
 # --------------------------------------------------------------------------
 
 def benchmark_pre_filter(hnsw, queries, metadata, category_id, gt, k=10,
-                         n_warmup=100):
+                         n_warmup=100, warmup_queries=None):
     """Benchmark pre-filter search. Recall is always 1.0 by construction."""
     n_queries = queries.shape[0]
 
-    # Warmup
-    for i in range(min(n_warmup, n_queries)):
-        pre_filter_search(hnsw, queries[i], k, metadata, category_id)
+    # Warmup with separate queries (not counted in recall)
+    if warmup_queries is not None:
+        for i in range(min(n_warmup, warmup_queries.shape[0])):
+            pre_filter_search(hnsw, warmup_queries[i], k, metadata, category_id)
 
     # Timed run
     latencies = []
@@ -87,14 +88,16 @@ def benchmark_pre_filter(hnsw, queries, metadata, category_id, gt, k=10,
 
 
 def benchmark_post_filter(hnsw, queries, metadata, category_id, gt, k=10,
-                           oversample_factor=10, n_warmup=100):
+                           oversample_factor=10, n_warmup=100,
+                           warmup_queries=None):
     """Benchmark post-filter search at a given oversample factor."""
     n_queries = queries.shape[0]
 
-    # Warmup
-    for i in range(min(n_warmup, n_queries)):
-        post_filter_search(hnsw, queries[i], k, metadata, category_id,
-                           oversample_factor)
+    # Warmup with separate queries (not counted in recall)
+    if warmup_queries is not None:
+        for i in range(min(n_warmup, warmup_queries.shape[0])):
+            post_filter_search(hnsw, warmup_queries[i], k, metadata,
+                               category_id, oversample_factor)
 
     # Timed run
     latencies = []
@@ -125,13 +128,15 @@ def benchmark_post_filter(hnsw, queries, metadata, category_id, gt, k=10,
 
 
 def benchmark_predicate_aware(hnsw, queries, metadata, category_id, gt, k=10,
-                               ef=64, n_warmup=100):
-    """Benchmark predicate-aware search at a given ef."""
+                               ef=64, n_warmup=100, warmup_queries=None):
+    """Benchmark in-search filtering at a given ef."""
     n_queries = queries.shape[0]
 
-    # Warmup
-    for i in range(min(n_warmup, n_queries)):
-        predicate_aware_search(hnsw, queries[i], k, ef, metadata, category_id)
+    # Warmup with separate queries (not counted in recall)
+    if warmup_queries is not None:
+        for i in range(min(n_warmup, warmup_queries.shape[0])):
+            predicate_aware_search(hnsw, warmup_queries[i], k, ef, metadata,
+                                   category_id)
 
     # Timed run
     latencies = []
@@ -163,12 +168,16 @@ def benchmark_predicate_aware(hnsw, queries, metadata, category_id, gt, k=10,
 
 def benchmark_faiss_post_filter(base, queries, metadata, category_id, gt,
                                  M=16, ef_construction=200, k=10,
-                                 oversample_factors=(10, 20, 50)):
+                                 oversample_factors=(10, 20, 50),
+                                 warmup_queries=None):
     """FAISS IndexHNSWFlat with post-filtering baseline."""
     try:
         import faiss
     except ImportError:
         return None
+
+    # Pin FAISS to single thread for fair comparison
+    faiss.omp_set_num_threads(1)
 
     n, dim = base.shape
     index = faiss.IndexHNSWFlat(dim, M)
@@ -182,8 +191,9 @@ def benchmark_faiss_post_filter(base, queries, metadata, category_id, gt,
         ef = k * osf
         index.hnsw.efSearch = ef
 
-        # Warmup
-        _ = index.search(queries[:100], ef)
+        # Warmup with separate queries
+        if warmup_queries is not None:
+            _ = index.search(warmup_queries[:100], ef)
 
         latencies = []
         predictions = []
@@ -233,7 +243,8 @@ def main():
     parser.add_argument("--ef-construction", type=int, default=200)
     parser.add_argument("--k", type=int, default=10)
     parser.add_argument("--selectivities", nargs="+",
-                        default=["0.1%", "1%", "5%", "10%", "25%", "50%"],
+                        default=["0.1%", "1%", "2%", "3%", "5%", "10%",
+                                 "20%", "25%", "50%"],
                         help="Selectivity levels to benchmark")
     parser.add_argument("--skip-faiss", action="store_true")
     parser.add_argument("--n-queries", type=int, default=0,
@@ -257,6 +268,11 @@ def main():
         print(f"  Using {args.n_queries} queries")
 
     n = base.shape[0]
+    dim = base.shape[1]
+
+    # Generate separate warmup queries (random vectors, not from test set)
+    rng = np.random.RandomState(99)
+    warmup_queries = rng.rand(100, dim).astype(np.float32) * 255
 
     # Generate metadata
     print("\nGenerating metadata...")
@@ -296,12 +312,26 @@ def main():
             continue
 
         info = sel_map[sel_label]
-        cat_id = info["category_id"]
         count = info["count"]
         actual_sel = info["actual_selectivity"]
 
+        # Handle single-category vs multi-category selectivities
+        if "category_id" in info:
+            cat_id = info["category_id"]
+            bench_metadata = metadata
+            cat_label = f"category={cat_id}"
+        else:
+            # Multi-category: remap to binary metadata for the filtering API
+            cat_ids = info["category_ids"]
+            bench_metadata = np.where(
+                np.isin(metadata, cat_ids),
+                np.int32(0), np.int32(1)
+            )
+            cat_id = 0
+            cat_label = f"categories={cat_ids}"
+
         print(f"\n{'─' * 75}")
-        print(f"  Selectivity: {sel_label} (category={cat_id}, "
+        print(f"  Selectivity: {sel_label} ({cat_label}, "
               f"count={count}, actual={actual_sel*100:.2f}%)")
         print(f"{'─' * 75}")
 
@@ -317,7 +347,7 @@ def main():
         else:
             print(f"  Computing ground truth (brute force)...", end="", flush=True)
             t0 = time.time()
-            gt = compute_ground_truth(base, queries, metadata, cat_id,
+            gt = compute_ground_truth(base, queries, bench_metadata, cat_id,
                                       k=args.k, batch_size=100)
             print(f"  {time.time()-t0:.1f}s")
             if args.subset == 0:
@@ -325,7 +355,8 @@ def main():
 
         # --- Pre-filter ---
         print(f"\n  [Pre-filter]")
-        r = benchmark_pre_filter(hnsw, queries, metadata, cat_id, gt, k=args.k)
+        r = benchmark_pre_filter(hnsw, queries, bench_metadata, cat_id, gt,
+                                 k=args.k, warmup_queries=warmup_queries)
         print(f"    recall@{args.k}={r['recall']:.4f}  "
               f"p50={r['latency_p50_ms']:.2f}ms  "
               f"p95={r['latency_p95_ms']:.2f}ms")
@@ -338,8 +369,9 @@ def main():
         # --- Post-filter ---
         print(f"\n  [Post-filter]")
         for osf in oversample_factors:
-            r = benchmark_post_filter(hnsw, queries, metadata, cat_id, gt,
-                                       k=args.k, oversample_factor=osf)
+            r = benchmark_post_filter(hnsw, queries, bench_metadata, cat_id, gt,
+                                       k=args.k, oversample_factor=osf,
+                                       warmup_queries=warmup_queries)
             print(f"    osf={osf:>3d}  recall@{args.k}={r['recall']:.4f}  "
                   f"p50={r['latency_p50_ms']:.2f}ms  "
                   f"p95={r['latency_p95_ms']:.2f}ms")
@@ -349,11 +381,12 @@ def main():
                 f"{r['latency_p95_ms']:.3f}", f"{r['mean_latency_ms']:.3f}",
             ])
 
-        # --- Predicate-aware ---
-        print(f"\n  [Predicate-aware]")
+        # --- In-search filter ---
+        print(f"\n  [In-search filter]")
         for ef in ef_values:
-            r = benchmark_predicate_aware(hnsw, queries, metadata, cat_id, gt,
-                                           k=args.k, ef=ef)
+            r = benchmark_predicate_aware(hnsw, queries, bench_metadata, cat_id,
+                                           gt, k=args.k, ef=ef,
+                                           warmup_queries=warmup_queries)
             print(f"    ef={ef:>4d}  recall@{args.k}={r['recall']:.4f}  "
                   f"p50={r['latency_p50_ms']:.2f}ms  "
                   f"p95={r['latency_p95_ms']:.2f}ms")
@@ -367,9 +400,10 @@ def main():
         if not args.skip_faiss:
             print(f"\n  [FAISS post-filter]")
             faiss_results = benchmark_faiss_post_filter(
-                base, queries, metadata, cat_id, gt,
+                base, queries, bench_metadata, cat_id, gt,
                 M=args.M, ef_construction=args.ef_construction, k=args.k,
                 oversample_factors=oversample_factors,
+                warmup_queries=warmup_queries,
             )
             if faiss_results:
                 for osf, r in faiss_results.items():

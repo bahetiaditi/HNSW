@@ -125,16 +125,20 @@ def benchmark_our_hnsw(base, queries, gt, M, ef_construction, ef_search_values, 
 
     # Benchmark queries
     n_queries = queries.shape[0]
+    dim = base.shape[1]
     gt_k = gt[:, :k]
     results = {}
+
+    # Generate separate warmup queries (not from test set)
+    rng = np.random.RandomState(99)
+    warmup_queries = rng.rand(100, dim).astype(np.float32) * 255
 
     for ef in ef_search_values:
         print(f"\n  Querying with ef={ef}...")
 
-        # Warmup (100 queries or 10% of total, whichever is smaller)
-        n_warmup = min(100, n_queries // 10)
-        for i in range(n_warmup):
-            index.search(queries[i], k=k, ef=ef)
+        # Warmup with separate queries (not counted in recall)
+        for i in range(warmup_queries.shape[0]):
+            index.search(warmup_queries[i], k=k, ef=ef)
 
         # Timed run
         all_latencies = []
@@ -182,6 +186,9 @@ def benchmark_faiss_hnsw(base, queries, gt, M, ef_construction, ef_search_values
 
     n, dim = base.shape
 
+    # Pin FAISS to single thread for fair comparison
+    faiss.omp_set_num_threads(1)
+
     print(f"\nBuilding FAISS IndexHNSWFlat (n={n}, M={M})...")
 
     t0 = time.time()
@@ -195,13 +202,16 @@ def benchmark_faiss_hnsw(base, queries, gt, M, ef_construction, ef_search_values
     gt_k = gt[:, :k]
     results = {}
 
+    # Generate separate warmup queries
+    rng = np.random.RandomState(99)
+    warmup_queries = rng.rand(100, dim).astype(np.float32) * 255
+
     for ef in ef_search_values:
         print(f"\n  Querying with ef={ef}...")
         index.hnsw.efSearch = ef
 
-        # Warmup
-        n_warmup = min(100, n_queries // 10)
-        _ = index.search(queries[:n_warmup], k)
+        # Warmup with separate queries
+        _ = index.search(warmup_queries, k)
 
         # Timed run
         all_latencies = []

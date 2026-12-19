@@ -12,11 +12,11 @@ Three approaches to filtered approximate nearest neighbor search:
    but recall collapses at low selectivity because the graph navigates
    toward globally nearest vectors, not nearest matching vectors.
 
-3. Predicate-aware traversal (ACORN-inspired): Modified beam search where
-   the candidate frontier ignores the predicate (preserving graph
-   connectivity through non-matching "stepping stone" nodes) but the
-   result set only accepts matching nodes. This is the core insight
-   from ACORN (Patel et al., 2024).
+3. In-search filtering (hnswlib-style): Modified beam search where the
+   candidate frontier ignores the predicate (preserving graph connectivity
+   through non-matching "stepping stone" nodes) but the result set only
+   accepts matching nodes. This is the approach used by hnswlib's built-in
+   filtered search and Weaviate's "sweeping" strategy.
 """
 
 import heapq
@@ -145,7 +145,7 @@ def post_filter_search(
 
 
 # --------------------------------------------------------------------------
-# Strategy 3: Predicate-aware traversal (ACORN-inspired)
+# Strategy 3: In-search filtering (hnswlib-style)
 # --------------------------------------------------------------------------
 
 def predicate_aware_search(
@@ -156,12 +156,13 @@ def predicate_aware_search(
     metadata: np.ndarray,
     target_category: int,
 ) -> list[tuple[float, int]]:
-    """Modified beam search: unfiltered frontier, filtered result set.
+    """In-search filtering: unfiltered frontier, filtered result set.
 
-    The key ACORN insight: during graph traversal, the candidate frontier
-    expansion ignores the predicate (so the search can walk through
-    non-matching nodes as "stepping stones"), but the result set only
-    accepts nodes that satisfy the predicate.
+    During graph traversal, the candidate frontier expansion ignores the
+    predicate (so the search can walk through non-matching nodes as
+    "stepping stones"), but the result set only accepts nodes that satisfy
+    the predicate. This is the approach used by hnswlib's built-in filtered
+    search and Weaviate's "sweeping" strategy.
 
     This preserves graph connectivity while ensuring results are valid.
 
@@ -214,7 +215,7 @@ def _search_layer_filtered(
     metadata: np.ndarray,
     target_category: int,
 ) -> list[tuple[float, int]]:
-    """Beam search with predicate-aware result set filtering.
+    """Beam search with in-search result set filtering.
 
     Differs from standard _search_layer in one critical way:
       - Candidate frontier (C): ALL neighbors are added, regardless of predicate
