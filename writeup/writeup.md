@@ -20,8 +20,7 @@
 14. [Regime Characterization: The Central Finding](#14-regime-characterization-the-central-finding)
 15. [FAISS Comparison and What It Tells Us](#15-faiss-comparison-and-what-it-tells-us)
 16. [Limitations and Future Work](#16-limitations-and-future-work)
-17. [Interview Talking Points](#17-interview-talking-points)
-18. [References](#18-references)
+17. [References](#17-references)
 
 ---
 
@@ -37,15 +36,11 @@ Yet the interaction between the graph-based ANN index and the metadata predicate
 
 This project implements HNSW (Hierarchical Navigable Small World graphs) from scratch in Python, builds three metadata filtering strategies on top, and produces a benchmark study on the SIFT1M dataset (1,000,000 vectors, 128 dimensions) characterizing when each filtering strategy wins. The key deliverables are:
 
-1. A working, tested HNSW implementation that matches FAISS recall within 0.0051 (maximum delta across all ef values).
+1. A working, tested HNSW implementation that matches FAISS recall within 0.0030 (maximum delta across all ef values).
 2. Three filtering strategies: pre-filter, post-filter, and in-search filtering (hnswlib-style: unfiltered candidate frontier, filtered result set).
 3. A regime characterization showing the crossover points between strategies as selectivity varies from 0.1% to 50%.
 
 The goal is not to beat FAISS in raw speed — FAISS is C++ with SIMD intrinsics, our implementation is Python with Numba. The goal is to *understand* the data structure powering every modern RAG pipeline and to characterize the filtering problem rigorously.
-
-### 1.3 Why This Matters for GenAI Roles
-
-Most candidates applying for Generative AI Scientist or AI Engineer roles have used FAISS, Qdrant, or Pinecone as a black box: `index.add(vectors)`, `index.search(query, k)`. They cannot explain why recall degrades when you add a metadata filter, why some queries return zero results even though matching vectors exist, or why the `flatSearchCutoff` parameter in Weaviate exists. This project provides those answers from first principles.
 
 ---
 
@@ -266,11 +261,11 @@ $ef$ must be $\geq k$ (you need to find at least $k$ candidates to return $k$ re
 
 | ef_search | Recall@10 | p50 Latency (ms) | QPS    |
 |-----------|-----------|-------------------|--------|
-| 16        | 0.8161    | 0.43              | 2,322  |
-| 32        | 0.9150    | 0.69              | 1,483  |
-| 64        | 0.9703    | 1.22              | 856    |
-| 128       | 0.9919    | 2.13              | 489    |
-| 256       | 0.9978    | 3.85              | 269    |
+| 16        | 0.8161    | 0.43              | 2,263  |
+| 32        | 0.9150    | 0.70              | 1,460  |
+| 64        | 0.9703    | 1.23              | 843    |
+| 128       | 0.9919    | 2.25              | 450    |
+| 256       | 0.9978    | 4.55              | 168    |
 
 The recall-latency tradeoff is smooth and predictable: doubling ef roughly doubles latency and adds 3–5 percentage points of recall.
 
@@ -913,57 +908,7 @@ Our metadata distribution is fixed at build time: category 0 always has exactly 
 
 ---
 
-## 17. Interview Talking Points
-
-This section organizes the key concepts from this project into interview-ready narratives.
-
-### 17.1 "Walk me through HNSW."
-
-HNSW builds a multi-layer proximity graph. Each vector is assigned a random layer from a geometric distribution — most vectors live only on layer 0, a few reach higher layers. Upper layers are sparse with long-range connections for coarse navigation; layer 0 is dense with short-range connections for precise convergence. Search starts at the top layer and greedily descends: at each upper layer, find the single closest node; at layer 0, run a beam search with width $ef$ to find the $k$ nearest. The neighbor selection uses an RNG-based heuristic that prunes redundant edges — it keeps a candidate only if no already-selected neighbor provides a shorter path, ensuring edges span diverse directions. Key parameters: $M$ controls degree (memory/recall tradeoff), $ef_{construction}$ controls graph quality, $ef_{search}$ controls query-time recall/latency.
-
-### 17.2 "Why does post-filtering fail at low selectivity?"
-
-The graph was built to navigate toward the globally nearest vectors, not the nearest matching vectors. At low selectivity, 99.9% of the globally nearest vectors don't match the predicate. The beam search converges in a neighborhood where matches are sparse. Even with a 50× oversample factor, the search stays within a local region that simply doesn't contain the target vectors. The graph's edges lead to the wrong place — they are optimized for unfiltered proximity, not predicate-filtered proximity.
-
-### 17.3 "What's the in-search filtering approach?"
-
-Don't filter the traversal frontier — filter the result set. During beam search, add ALL neighbors to the candidate heap (matching or not), but only add matching neighbors to the result heap. Non-matching nodes are stepping stones: the search walks through them to maintain graph connectivity, reaching matching nodes that might be far away in graph distance. This preserves the graph's navigational structure while enforcing the predicate on the output. This approach is used by hnswlib and Weaviate's sweeping strategy.
-
-### 17.4 "How does this differ from ACORN?"
-
-ACORN does the reverse: it modifies the graph to be denser ($\gamma \times M$ neighbors), then walks *only* matching nodes on the expanded graph. My approach walks *all* nodes on a standard graph but filters the results. ACORN-$\gamma$ requires choosing $\gamma$ upfront (committing to a minimum selectivity at build time), adds memory overhead, and makes construction slower. My approach shows that in-search filtering on a standard graph yields excellent recall (0.9999 at 0.1% selectivity) but with a latency tradeoff at extreme selectivities — 283× slower than brute force at 0.1%. If I needed production-grade performance at 0.1% selectivity, the next step would be ACORN-1's 2-hop expansion (which works on a standard graph) or full ACORN-$\gamma$.
-
-### 17.5 "When does pre-filter win?"
-
-When selectivity is below ~5%. At 0.1% selectivity on 1M vectors, there are only 1,000 matching vectors. Brute force over 1,000 128-dim vectors takes 0.58ms — no graph traversal can beat that. Even in-search filtering takes 164ms at this selectivity, making it 283× slower than brute force. This is why Weaviate implements a `flatSearchCutoff` parameter: below the cutoff, switch to brute force automatically.
-
-### 17.6 "How would you build a production filtered vector search system?"
-
-Three-tier strategy based on selectivity estimation:
-- Below ~5%: pre-filter (brute force over the matching subset).
-- ~5%–25%: in-search filtering (hnswlib-style: unfiltered candidate frontier, filtered result set).
-- Above ~25%: post-filter (standard search + discard non-matching, simplest and fast enough).
-
-The exact crossover points depend on dataset size, dimensionality, and hardware. Plus: maintain metadata statistics (category cardinalities, selectivity estimates), use them to route queries to the right strategy, and set a flat-search cutoff that adapts as the data distribution changes.
-
-### 17.7 "What failure modes did you observe?"
-
-Three key failure modes:
-1. **Post-filter recall collapse:** At 0.1% selectivity, recall is 0.05 even with 50× oversampling. This follows from the ef·s formula: with ef=500 and s=0.001, the expected number of matching candidates is only 0.5.
-2. **In-search filtering latency explosion:** At 0.1% selectivity, in-search filtering takes 164–2677ms per query — 283× slower than brute-force pre-filter (0.58ms). The search is essentially exhaustive, visiting tens of thousands of non-matching stepping stones to find 10 matches among 1,000 in 1M. This is a failure mode, not a viable strategy at this selectivity.
-3. **Pre-filter latency scaling:** At 50% selectivity, pre-filter takes 77ms — brute force over 500,000 vectors is impractical even though recall is perfect.
-
-### 17.8 "How did you validate correctness?"
-
-Four levels:
-1. **Unit tests:** 29 tests covering distance kernels (9), HNSW core (9), and filtering strategies (11).
-2. **Unfiltered recall validation:** Our HNSW matches FAISS recall within 0.0051 (maximum delta) across all ef values on SIFT1M. If recall were broken, the graph structure would be wrong.
-3. **Pre-filter as recall ceiling:** Pre-filter recall is 1.0 by construction (brute force). It serves as ground truth and validates the ground truth computation itself.
-4. **FAISS post-filter cross-check:** Our post-filter and FAISS's post-filter produce nearly identical recall (within 0.0024 at osf=50), confirming the strategy implementation and that recall collapse is inherent to post-filtering.
-
----
-
-## 18. References
+## 17. References
 
 1. Malkov, Y. A., & Yashunin, D. A. (2018). Efficient and Robust Approximate Nearest Neighbor using Hierarchical Navigable Small World Graphs. *IEEE Transactions on Pattern Analysis and Machine Intelligence*, 42(4), 824–836.
 

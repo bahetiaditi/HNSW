@@ -209,7 +209,8 @@ def plot_regime_characterization(rows, output_path):
     ax2.set_ylabel("p50 Latency (ms)", fontsize=12)
     ax2.set_title("Latency vs Selectivity", fontsize=13)
     ax2.set_xscale("log")
-    ax2.grid(True, alpha=0.3)
+    ax2.set_yscale("log")
+    ax2.grid(True, alpha=0.3, which="both")
     ax2.legend(fontsize=10)
 
     plt.tight_layout()
@@ -268,8 +269,10 @@ def plot_summary_bars(rows, output_path):
         # Add value labels on bars
         for bar, val in zip(bars, best_recalls[strat]):
             if val > 0:
+                # Use enough precision so near-1.0 values are distinguishable
+                label = f"{val:.4f}" if val >= 0.995 else f"{val:.2f}"
                 ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.01,
-                        f"{val:.2f}", ha="center", va="bottom", fontsize=8,
+                        label, ha="center", va="bottom", fontsize=7,
                         fontweight="bold")
 
     ax.set_xlabel("Selectivity", fontsize=12)
