@@ -4,14 +4,21 @@ From-scratch HNSW implementation in Python/Numba with three metadata filtering s
 
 ## Headline Results
 
-| Selectivity | Pre-filter | Post-filter (best) | In-search filter (best) | Winner |
-|-------------|-----------|--------------------|-----------------------|--------|
-| 0.1% | **1.0 @ 0.58ms** | 0.05 @ 0.80ms | 0.9999 @ 164ms | Pre-filter |
-| 1% | **1.0 @ 2.70ms** | 0.33 @ 0.78ms | 0.9999 @ 25ms | Pre-filter |
-| 5% | 1.0 @ 11.23ms | 0.87 @ 1.31ms | **0.983 @ 5.5ms** | In-search |
-| 10% | 1.0 @ 21.92ms | 0.95 @ 2.26ms | **0.998 @ 4.4ms** | In-search |
-| 25% | 1.0 @ 46.13ms | **0.99 @ 4.33ms** | 0.999 @ 3.4ms | Post-filter |
-| 50% | 1.0 @ 77.66ms | **1.00 @ 5.37ms** | 1.000 @ 2.7ms | Post-filter |
+Each cell shows the cheapest parameter setting that reaches recall@10 ≥ 0.95. "(max)" = strategy never reaches 0.95; shows its best recall.
+
+| Selectivity | Pre-filter | Post-filter | In-search | Fastest ≥ 0.95 |
+|-------------|-----------|-------------|-----------|----------------|
+| 0.1% | **1.000 @ 0.58 ms** | 0.051 @ 9.01 ms (max) | 1.000 @ 164 ms | Pre-filter |
+| 1% | **1.000 @ 2.70 ms** | 0.489 @ 6.95 ms (max) | 0.996 @ 16.5 ms | Pre-filter |
+| 2% | **1.000 @ 5.28 ms** | 0.868 @ 7.20 ms (max) | 0.995 @ 9.84 ms | Pre-filter |
+| 3% | **1.000 @ 7.34 ms** | 0.978 @ 8.53 ms | 0.991 @ 8.82 ms | Pre-filter |
+| 5% | 1.000 @ 11.2 ms | 0.994 @ 7.56 ms | **0.983 @ 5.53 ms** | In-search |
+| 10% | 1.000 @ 21.9 ms | 0.978 @ 3.82 ms | **0.970 @ 2.77 ms** | In-search |
+| 20% | 1.000 @ 40.0 ms | **0.957 @ 2.33 ms** | 0.982 @ 3.54 ms | Post-filter\* |
+| 25% | 1.000 @ 46.1 ms | **0.960 @ 2.19 ms** | 0.975 @ 2.47 ms | Post-filter |
+| 50% | 1.000 @ 77.7 ms | **0.975 @ 1.97 ms** | 0.985 @ 2.15 ms | Post-filter |
+
+\*At a ≥ 0.99 target, in-search wins at 20% (4.98 vs 8.3 ms).
 
 Unfiltered recall matches FAISS within 0.0030 (max delta) across all ef values.
 
@@ -21,7 +28,7 @@ Unfiltered recall matches FAISS within 0.0030 (max delta) across all ef values.
 
 ## What's Inside
 
-- **`src/`** — HNSW core (`hnsw.py`), three filtering strategies (`filtering.py`), Numba distance kernels (`distances.py`), utilities (`utils.py`)
+- **`src/`** — HNSW core (`hnsw.py`), three filtering strategies (`filtering.py`), Numba distance kernels (`distance.py`), utilities (`utils.py`)
 - **`benchmarks/`** — Filtered and unfiltered benchmark scripts, ground-truth computation, plot generation
 - **`tests/`** — 29 unit tests (distance kernels, HNSW core, filtering strategies)
 - **`writeup/`** — [Full technical writeup](writeup/writeup.md) (~900 lines): theory, implementation details, all benchmark tables, regime analysis

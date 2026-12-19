@@ -109,6 +109,10 @@ def plot_recall_vs_latency(rows, output_path):
         ax.set_xlabel("p50 Latency (ms)", fontsize=11)
         ax.set_ylabel("Recall@10", fontsize=11)
         ax.set_ylim(-0.05, 1.05)
+        # Use log scale when latency range spans > 100x (low selectivities)
+        lat_all = [r["latency_p50_ms"] for r in sel_rows]
+        if lat_all and max(lat_all) / max(min(lat_all), 0.01) > 100:
+            ax.set_xscale("log")
         ax.grid(True, alpha=0.3)
         ax.legend(fontsize=9, loc="lower right")
 
@@ -349,10 +353,8 @@ def main():
         os.path.join(args.results_dir, "regime_characterization.png"),
     )
 
-    plot_summary_bars(
-        rows,
-        os.path.join(args.results_dir, "summary_bars.png"),
-    )
+    # Summary bar chart dropped: at high recall most bars read ~1.0,
+    # making the chart uninformative.
 
     print("\nAll plots generated successfully!")
 
